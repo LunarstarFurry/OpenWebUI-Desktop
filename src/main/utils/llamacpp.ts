@@ -93,8 +93,30 @@ interface ReleaseAsset {
 }
 
 /**
+ * Detect installed NVIDIA driver max CUDA version via nvidia-smi.
+ * Returns null if nvidia-smi is unavailable or no NVIDIA GPU is present.
+ */
+const detectNvidiaCudaVersion = (): { major: number; minor: number } | null => {
+  try {
+    const output = execFileSync('nvidia-smi', [], {
+      timeout: 5000,
+      stdio: 'pipe',
+      encoding: 'utf8'
+    })
+    const match = output.match(/CUDA(?:\s+UMD)?\s+Version:\s*(\d+)\.(\d+)/i)
+    return {
+      major: match ? parseInt(match[1], 10) : 0,
+      minor: match ? parseInt(match[2], 10) : 0
+    }
+  } catch {
+    return null
+  }
+}
+
+/**
  * Detect the best GPU variant for the current platform.
- * Returns the variant string (e.g. 'cuda-13.4', 'cuda-12.4', 'vulkan', 'rocm', 'cpu').
+ * Returns 'cuda' for NVIDIA GPUs (resolved against live release assets & driver CUDA version),
+ * or 'vulkan', 'rocm', 'cpu'.
  */
 const detectBestVariant = (): string => {
   const platform = process.platform
@@ -102,29 +124,9 @@ const detectBestVariant = (): string => {
   // macOS: Metal is baked into the macOS binary; no variant choice needed.
   if (platform === 'darwin') return 'cpu'
 
-  // Check for NVIDIA GPU (CUDA)
-  try {
-    const output = execFileSync('nvidia-smi', [], {
-      timeout: 5000,
-      stdio: 'pipe',
-      encoding: 'utf8'
-    })
-    // NVIDIA GPU detected - match highest supported CUDA variant
-    const match = output.match(/CUDA(?:\s+UMD)?\s+Version:\s*(\d+)\.(\d+)/i)
-    const major = match ? parseInt(match[1], 10) : 0
-    const minor = match ? parseInt(match[2], 10) : 0
-    if (platform === 'win32') {
-      if (major > 13 || (major === 13 && minor >= 4)) return 'cuda-13.4'
-      if (major === 13 && minor >= 3) return 'cuda-13.3'
-      if (major === 13 && minor >= 1) return 'cuda-13.1'
-      return 'cuda-12.4'
-    }
-    if (platform === 'linux') {
-      if (major > 13 || (major === 13 && minor >= 4)) return 'cuda-13.4'
-      return 'cuda-12.8'
-    }
-  } catch {
-    // nvidia-smi not available or no NVIDIA GPU
+  // Check for NVIDIA GPU (CUDA) — exact CUDA build is picked dynamically from release assets
+  if ((platform === 'win32' || platform === 'linux') && detectNvidiaCudaVersion() !== null) {
+    return 'cuda'
   }
 
   // Check for Vulkan support
@@ -174,11 +176,16 @@ const getAssetPattern = (tag: string, variant: string): { pattern: string; isZip
   }
 
   if (platform === 'linux') {
+    const archStr = arch === 'arm64' ? 'arm64' : 'x64'
+    if (variant.startsWith('cuda-')) {
+      return { pattern: `llama-${tag}-bin-ubuntu-${variant}-${archStr}.tar.gz`, isZip: false }
+    }
+    if (variant === 'cuda') {
+      return { pattern: `llama-${tag}-bin-ubuntu-cuda-12.8-${archStr}.tar.gz`, isZip: false }
+    }
     const variantMap: Record<string, string> = {
       cpu: `llama-${tag}-bin-ubuntu-x64.tar.gz`,
       vulkan: `llama-${tag}-bin-ubuntu-vulkan-x64.tar.gz`,
-      'cuda-12.8': `llama-${tag}-bin-ubuntu-cuda-12.8-x64.tar.gz`,
-      'cuda-13.4': `llama-${tag}-bin-ubuntu-cuda-13.4-x64.tar.gz`,
       rocm: `llama-${tag}-bin-ubuntu-rocm-10.0-x64.tar.gz`
     }
     const name = variantMap[variant] ?? variantMap.cpu
@@ -187,12 +194,14 @@ const getAssetPattern = (tag: string, variant: string): { pattern: string; isZip
 
   if (platform === 'win32') {
     const archStr = arch === 'arm64' ? 'arm64' : 'x64'
+    if (variant.startsWith('cuda-')) {
+      return { pattern: `llama-${tag}-bin-win-${variant}-${archStr}.zip`, isZip: true }
+    }
+    if (variant === 'cuda') {
+      return { pattern: `llama-${tag}-bin-win-cuda-12.4-${archStr}.zip`, isZip: true }
+    }
     const variantMap: Record<string, string> = {
       cpu: `llama-${tag}-bin-win-cpu-${archStr}.zip`,
-      'cuda-12.4': `llama-${tag}-bin-win-cuda-12.4-x64.zip`,
-      'cuda-13.1': `llama-${tag}-bin-win-cuda-13.1-x64.zip`,
-      'cuda-13.3': `llama-${tag}-bin-win-cuda-13.3-x64.zip`,
-      'cuda-13.4': `llama-${tag}-bin-win-cuda-13.4-x64.zip`,
       vulkan: `llama-${tag}-bin-win-vulkan-x64.zip`
     }
     const name = variantMap[variant] ?? variantMap.cpu
@@ -204,11 +213,133 @@ const getAssetPattern = (tag: string, variant: string): { pattern: string; isZip
 
 const getCudartPattern = (variant: string): string | null => {
   if (process.platform !== 'win32') return null
-  if (variant === 'cuda-12.4') return 'cudart-llama-bin-win-cuda-12.4-x64.zip'
-  if (variant === 'cuda-13.1') return 'cudart-llama-bin-win-cuda-13.1-x64.zip'
-  if (variant === 'cuda-13.3') return 'cudart-llama-bin-win-cuda-13.3-x64.zip'
-  if (variant === 'cuda-13.4') return 'cudart-llama-bin-win-cuda-13.4-x64.zip'
+  if (variant.startsWith('cuda-')) {
+    const archStr = process.arch === 'arm64' ? 'arm64' : 'x64'
+    return `cudart-llama-bin-win-${variant}-${archStr}.zip`
+  }
   return null
+}
+
+interface CudaAssetCandidate {
+  asset: ReleaseAsset
+  major: number
+  minor: number
+  v: string
+}
+
+/**
+ * Parse and sort (newest first) all CUDA assets available in a llama.cpp release
+ * for the current platform and CPU architecture.
+ */
+const getCudaAssetCandidates = (assets: ReleaseAsset[]): CudaAssetCandidate[] => {
+  if (process.platform !== 'win32' && process.platform !== 'linux') return []
+  const archStr = process.arch === 'arm64' ? 'arm64' : 'x64'
+  const regex = process.platform === 'win32'
+    ? new RegExp(`^llama-.*-bin-win-cuda-(\\d+)\\.(\\d+)-${archStr}\\.zip$`)
+    : new RegExp(`^llama-.*-bin-ubuntu-cuda-(\\d+)\\.(\\d+)-${archStr}\\.tar\\.gz$`)
+
+  return assets
+    .map((a) => {
+      const m = a.name.match(regex)
+      if (!m) return null
+      const major = parseInt(m[1], 10)
+      const minor = parseInt(m[2], 10)
+      return { asset: a, major, minor, v: `cuda-${major}.${minor}` }
+    })
+    .filter((c): c is CudaAssetCandidate => c !== null)
+    .sort((a, b) => b.major - a.major || b.minor - a.minor)
+}
+
+const resolveReleaseAsset = (
+  releaseData: any,
+  tag: string,
+  variant: string
+): {
+  pattern: string
+  isZip: boolean
+  downloadUrl: string
+  cudartName: string | null
+  cudartUrl: string | null
+  resolvedVariant: string
+} => {
+  const assets = (releaseData?.assets as ReleaseAsset[]) ?? []
+  const { pattern: exactPattern, isZip } = getAssetPattern(tag, variant)
+  let pattern = exactPattern
+  let resolvedVariant = variant
+  let asset = variant === 'cuda' ? undefined : assets.find((a) => a.name === exactPattern)
+
+  if ((variant === 'cuda' || (!asset && variant.startsWith('cuda-'))) && assets.length > 0) {
+    const candidates = getCudaAssetCandidates(assets)
+    if (candidates.length > 0) {
+      const driverCuda = detectNvidiaCudaVersion()
+      const fitsDriver = (c: CudaAssetCandidate): boolean =>
+        !driverCuda ||
+        driverCuda.major === 0 ||
+        c.major < driverCuda.major ||
+        (c.major === driverCuda.major && c.minor <= driverCuda.minor)
+
+      let chosen: CudaAssetCandidate | undefined
+      if (variant === 'cuda') {
+        chosen = candidates.find(fitsDriver) ?? candidates[0]
+      } else {
+        const reqMatch = variant.match(/^cuda-(\d+)\.(\d+)$/)
+        const reqMajor = reqMatch ? parseInt(reqMatch[1], 10) : null
+        chosen =
+          candidates.find((c) => reqMajor !== null && c.major === reqMajor && fitsDriver(c)) ??
+          candidates.find((c) => reqMajor !== null && c.major === reqMajor) ??
+          candidates.find(fitsDriver) ??
+          candidates[0]
+      }
+
+      if (chosen) {
+        asset = chosen.asset
+        pattern = chosen.asset.name
+        resolvedVariant = chosen.v
+        log.info(`[llama.cpp] Resolved variant "${variant}" to release asset ${pattern}`)
+      }
+    }
+  }
+
+  const downloadUrl = asset?.browser_download_url || `https://github.com/ggml-org/llama.cpp/releases/download/${tag}/${pattern}`
+  const cudartName = getCudartPattern(resolvedVariant)
+  let cudartUrl: string | null = null
+  if (cudartName) {
+    const cudartAsset = assets.find((a) => a.name === cudartName)
+    cudartUrl = cudartAsset?.browser_download_url || `https://github.com/ggml-org/llama.cpp/releases/download/${tag}/${cudartName}`
+  }
+
+  return { pattern, isZip, downloadUrl, cudartName, cudartUrl, resolvedVariant }
+}
+
+let variantsCache: { ts: number; data: { value: string; label: string }[] } | null = null
+const VARIANTS_CACHE_TTL_MS = 10 * 60 * 1000
+
+/**
+ * Fetch available CUDA variants from the latest llama.cpp GitHub release for this platform/arch.
+ */
+export const getAvailableLlamaVariants = async (): Promise<{ value: string; label: string }[]> => {
+  if (process.platform !== 'win32' && process.platform !== 'linux') return []
+  if (variantsCache && Date.now() - variantsCache.ts < VARIANTS_CACHE_TTL_MS) {
+    return variantsCache.data
+  }
+  try {
+    const releaseData = await fetchLlamaReleaseData('latest')
+    const candidates = getCudaAssetCandidates((releaseData?.assets as ReleaseAsset[]) ?? [])
+    const seen = new Set<string>()
+    const result: { value: string; label: string }[] = []
+    for (const c of candidates) {
+      if (seen.has(c.v)) continue
+      seen.add(c.v)
+      result.push({ value: c.v, label: `CUDA ${c.major}.${c.minor}` })
+    }
+    if (result.length > 0) {
+      variantsCache = { ts: Date.now(), data: result }
+    }
+    return result
+  } catch (err) {
+    log.warn('[llama.cpp] Failed to fetch available variants:', err)
+    return []
+  }
 }
 
 const FALLBACK_LLAMA_TAG = 'b11750'
@@ -305,9 +436,7 @@ export const downloadAndExtractLlamaVersion = async (
   }
 
   const releaseData = await fetchLlamaReleaseData(tag)
-  const { pattern, isZip } = getAssetPattern(tag, variant)
-  const asset = (releaseData.assets as ReleaseAsset[])?.find((a) => a.name === pattern)
-  const downloadUrl = asset?.browser_download_url || `https://github.com/ggml-org/llama.cpp/releases/download/${tag}/${pattern}`
+  const { pattern, isZip, downloadUrl, cudartName, cudartUrl } = resolveReleaseAsset(releaseData, tag, variant)
 
   const downloadPath = path.join(versionDir, pattern)
   onProgress?.(`Downloading ${pattern}…`, 0)
@@ -328,10 +457,7 @@ export const downloadAndExtractLlamaVersion = async (
   }
   try { fs.unlinkSync(downloadPath) } catch {}
 
-  const cudartName = getCudartPattern(variant)
-  if (cudartName) {
-    const cudartAsset = (releaseData.assets as ReleaseAsset[])?.find((a) => a.name === cudartName)
-    const cudartUrl = cudartAsset?.browser_download_url || `https://github.com/ggml-org/llama.cpp/releases/download/${tag}/${cudartName}`
+  if (cudartName && cudartUrl) {
     const cudartPath = path.join(versionDir, cudartName)
     onProgress?.(`Downloading CUDA runtime…`, 0)
 
@@ -528,9 +654,7 @@ export const setupLlamaCpp = async (
     }
   }
 
-  const { pattern, isZip } = getAssetPattern(tag, variant)
-  const asset = (releaseData.assets as ReleaseAsset[])?.find((a) => a.name === pattern)
-  const downloadUrl = asset?.browser_download_url || `https://github.com/ggml-org/llama.cpp/releases/download/${tag}/${pattern}`
+  const { pattern, isZip, downloadUrl, cudartName, cudartUrl } = resolveReleaseAsset(releaseData, tag, variant)
 
   log.info(`Downloading asset: ${pattern} from ${downloadUrl}`)
   onStatus?.(`Downloading ${pattern}…`)
@@ -567,10 +691,7 @@ export const setupLlamaCpp = async (
   } catch {}
 
   // If Windows CUDA variant, also download & extract matching cudart runtime DLLs
-  const cudartName = getCudartPattern(variant)
-  if (cudartName) {
-    const cudartAsset = (releaseData.assets as ReleaseAsset[])?.find((a) => a.name === cudartName)
-    const cudartUrl = cudartAsset?.browser_download_url || `https://github.com/ggml-org/llama.cpp/releases/download/${tag}/${cudartName}`
+  if (cudartName && cudartUrl) {
     const cudartPath = path.join(versionDir, cudartName)
     try {
       log.info(`Downloading CUDA runtime: ${cudartName}`)

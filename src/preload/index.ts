@@ -132,6 +132,7 @@ const api = {
   startLlamaCpp: () => ipcRenderer.invoke('llamacpp:start'),
   stopLlamaCpp: () => ipcRenderer.invoke('llamacpp:stop'),
   getLlamaCppInfo: () => ipcRenderer.invoke('llamacpp:info'),
+  getLlamaCppVariants: () => ipcRenderer.invoke('llamacpp:variants'),
   getLlamaCppLogs: () => ipcRenderer.invoke('llamacpp:logs'),
   connectLlamaCppPty: (onOutput: (data: string) => void) => {
     lsCppPtyOutputCallback = onOutput

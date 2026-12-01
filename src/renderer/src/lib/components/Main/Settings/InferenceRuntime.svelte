@@ -18,6 +18,7 @@
   let updateStatus = $state<UpdateStatus>('idle')
   let updateInfo = $state<{ currentVersion: string | null; latestVersion: string | null; updateAvailable: boolean } | null>(null)
   let updateError = $state<string | null>(null)
+  let releaseCudaVariants = $state<{ value: string; label: string }[]>([])
 
 
   onMount(async () => {
@@ -28,6 +29,12 @@
     } finally {
       loaded = true
     }
+
+    window.electronAPI.getLlamaCppVariants?.()
+      .then((v: { value: string; label: string }[]) => {
+        if (Array.isArray(v)) releaseCudaVariants = v
+      })
+      .catch(() => {})
 
     window.electronAPI.onData((data: any) => {
       if (data.type === 'status:llamacpp') {
@@ -61,18 +68,24 @@
   const variantOptions = $derived((() => {
     const autoOption = { value: 'auto', label: $i18n.t('settings.inference.variantAuto') }
     if (platform === 'darwin') return [autoOption, { value: 'cpu', label: $i18n.t('settings.inference.variantDefaultMetal') }]
+    const cudaOptions: { value: string; label: string }[] = [
+      { value: 'cuda', label: 'CUDA (Auto)' },
+      ...releaseCudaVariants
+    ]
+    const savedVariant = $config?.llamaCpp?.variant
+    if (typeof savedVariant === 'string' && savedVariant.startsWith('cuda-') && !cudaOptions.some((o) => o.value === savedVariant)) {
+      cudaOptions.push({ value: savedVariant, label: `CUDA ${savedVariant.slice(5)}` })
+    }
     if (platform === 'win32') return [
       autoOption,
       { value: 'cpu', label: $i18n.t('settings.inference.variantCPU') },
-      { value: 'cuda-12.4', label: 'CUDA 12.4' },
-      { value: 'cuda-13.1', label: 'CUDA 13.1' },
-      { value: 'cuda-13.3', label: 'CUDA 13.3' },
-      { value: 'cuda-13.4', label: 'CUDA 13.4' },
+      ...cudaOptions,
       { value: 'vulkan', label: 'Vulkan' }
     ]
     return [
       autoOption,
       { value: 'cpu', label: $i18n.t('settings.inference.variantCPU') },
+      ...cudaOptions,
       { value: 'vulkan', label: 'Vulkan' },
       { value: 'rocm', label: 'ROCm' }
     ]

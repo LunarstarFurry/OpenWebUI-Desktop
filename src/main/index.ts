@@ -64,6 +64,7 @@ import {
   startLlamaCpp,
   stopLlamaCpp,
   getLlamaCppInfo,
+  getAvailableLlamaVariants,
   getLlamaCppLog,
   getLlamaCppPty,
   validateLlamaCppProcess,
@@ -2024,6 +2025,7 @@ if (!gotTheLock) {
     })
 
     ipcMain.handle('llamacpp:info', () => getLlamaCppInfo())
+    ipcMain.handle('llamacpp:variants', () => getAvailableLlamaVariants())
     ipcMain.handle('llamacpp:logs', () => getLlamaCppLog())
     ipcMain.handle('llamacpp:pty:connect', () => connectLlamaCppPtyPort())
 
