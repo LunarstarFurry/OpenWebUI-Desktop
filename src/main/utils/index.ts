@@ -475,6 +475,9 @@ export const installPackage = (packageName: string, version?: string, onStatus?:
     commandProcess.on('exit', (code) => {
       log.info(`Package install exited with code ${code}`)
       if (code === 0) {
+        if (packageName === 'open-webui') {
+          patchWindowsOpenWebUICompat()
+        }
         resolve(true)
       } else {
         reject(new Error(
@@ -556,6 +559,42 @@ let serverPtyProcesses: Map<number, pty.IPty> = new Map()
 export const getServerPIDs = (): number[] => Array.from(serverPIDs)
 export const getServerPty = (pid: number): pty.IPty | undefined => serverPtyProcesses.get(pid)
 
+/**
+ * Patch upstream open-webui Windows compatibility issues (e.g., hardcoded dir='/tmp'
+ * in open_webui/utils/machines/managed.py which raises FileNotFoundError on Windows).
+ */
+export const patchWindowsOpenWebUICompat = (): void => {
+  if (process.platform !== 'win32') return
+  try {
+    const managedPy = path.join(
+      getPythonInstallationDir(),
+      'Lib',
+      'site-packages',
+      'open_webui',
+      'utils',
+      'machines',
+      'managed.py'
+    )
+    if (!fs.existsSync(managedPy)) return
+    const original = fs.readFileSync(managedPy, 'utf8')
+    const patched = original
+      .replace(
+        "tempfile.mkdtemp(prefix='open-webui-', dir='/tmp')",
+        "tempfile.mkdtemp(prefix='open-webui-', dir='/tmp' if Path('/tmp').is_dir() else None)"
+      )
+      .replace(
+        'tempfile.mkdtemp(prefix="open-webui-", dir="/tmp")',
+        'tempfile.mkdtemp(prefix="open-webui-", dir="/tmp" if Path("/tmp").is_dir() else None)'
+      )
+    if (patched !== original) {
+      fs.writeFileSync(managedPy, patched, 'utf8')
+      log.info('Patched open_webui managed.py for Windows /tmp compatibility')
+    }
+  } catch (err) {
+    log.warn('Failed to apply Windows compatibility patch for open_webui:', err)
+  }
+}
+
 export const startServer = async (
   expose = false,
   port = null
@@ -566,6 +605,7 @@ export const startServer = async (
   const host = expose ? '0.0.0.0' : '127.0.0.1'
   if (!isPythonInstalled()) throw new Error('Python is not installed')
   if (!isPackageInstalled('open-webui')) throw new Error('open-webui package is not installed')
+  patchWindowsOpenWebUICompat()
 
   const pythonPath = getPythonPath()
   log.info(`Using Python at: ${pythonPath}`)
@@ -869,7 +909,7 @@ const DEFAULT_CONFIG: AppConfig = {
   llamaCpp: {
     enabled: false,
     version: 'latest',
-    variant: 'cpu',
+    variant: 'auto',
     extraArgs: []
   },
   envVars: {},

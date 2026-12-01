@@ -229,7 +229,7 @@ const registerShortcuts = (
   spotlightAccel?: string,
   voiceInputAccel?: string,
   callAccel?: string,
-  silent = true
+  silentOrNotifyKeys: boolean | Set<string> = true
 ): void => {
   globalShortcut.unregisterAll()
 
@@ -243,6 +243,11 @@ const registerShortcuts = (
     return
   }
 
+  const isSilent = (...keys: string[]): boolean =>
+    typeof silentOrNotifyKeys === 'boolean'
+      ? silentOrNotifyKeys
+      : !keys.some((k) => silentOrNotifyKeys.has(k))
+
   // Global shortcut – bring main window to foreground
   if (globalAccel) {
     tryRegisterShortcut(globalAccel, 'Open WebUI', () => {
@@ -252,7 +257,7 @@ const registerShortcuts = (
       } else {
         createMainWindow()
       }
-    })
+    }, isSilent('globalShortcut'))
   }
 
   // Spotlight shortcut – toggle the spotlight input bar
@@ -262,14 +267,14 @@ const registerShortcuts = (
         ? (clipboard.readText()?.trim() || '')
         : ''
       toggleSpotlight(text)
-    }, silent)
+    }, isSilent('spotlightShortcut'))
   }
 
   // Voice input shortcut – toggle microphone recording
   if (voiceInputAccel && CONFIG?.voiceInputEnabled !== false) {
     tryRegisterShortcut(voiceInputAccel, 'Voice Input', () => {
       toggleVoiceInput()
-    }, silent)
+    }, isSilent('voiceInputShortcut', 'voiceInputEnabled'))
   } else {
     log.info(`Voice input shortcut skipped — accel="${voiceInputAccel}", enabled=${CONFIG?.voiceInputEnabled}`)
   }
@@ -278,7 +283,7 @@ const registerShortcuts = (
   if (callAccel && CONFIG?.callEnabled !== false) {
     tryRegisterShortcut(callAccel, 'Call', () => {
       toggleCall()
-    }, silent)
+    }, isSilent('callShortcut', 'callEnabled'))
   } else {
     log.info(`Call shortcut skipped — accel="${callAccel}", enabled=${CONFIG?.callEnabled}`)
   }
@@ -1445,8 +1450,27 @@ if (!gotTheLock) {
       await setConfig(config)
       CONFIG = await getConfig()
       updateTray()
-      voiceInputRecording = false
-      registerShortcuts(CONFIG.globalShortcut, CONFIG.spotlightShortcut, CONFIG.voiceInputShortcut, CONFIG.callShortcut, false)
+      const SHORTCUT_KEYS = [
+        'globalShortcut',
+        'spotlightShortcut',
+        'voiceInputShortcut',
+        'callShortcut',
+        'voiceInputEnabled',
+        'callEnabled'
+      ]
+      const changedShortcutKeys = new Set(
+        SHORTCUT_KEYS.filter((k) => config && Object.prototype.hasOwnProperty.call(config, k))
+      )
+      if (changedShortcutKeys.size > 0) {
+        voiceInputRecording = false
+        registerShortcuts(
+          CONFIG.globalShortcut,
+          CONFIG.spotlightShortcut,
+          CONFIG.voiceInputShortcut,
+          CONFIG.callShortcut,
+          changedShortcutKeys
+        )
+      }
     })
 
     // Python/uv

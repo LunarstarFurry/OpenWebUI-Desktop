@@ -94,7 +94,7 @@ interface ReleaseAsset {
 
 /**
  * Detect the best GPU variant for the current platform.
- * Returns the variant string (e.g. 'cuda-12.4', 'vulkan', 'rocm', 'cpu').
+ * Returns the variant string (e.g. 'cuda-13.4', 'cuda-12.4', 'vulkan', 'rocm', 'cpu').
  */
 const detectBestVariant = (): string => {
   const platform = process.platform
@@ -104,13 +104,25 @@ const detectBestVariant = (): string => {
 
   // Check for NVIDIA GPU (CUDA)
   try {
-    execFileSync('nvidia-smi', ['--query-gpu=name', '--format=csv,noheader'], {
+    const output = execFileSync('nvidia-smi', [], {
       timeout: 5000,
-      stdio: 'pipe'
+      stdio: 'pipe',
+      encoding: 'utf8'
     })
-    // NVIDIA GPU detected
-    if (platform === 'win32') return 'cuda-12.4'
-    if (platform === 'linux') return 'cuda-12.8'
+    // NVIDIA GPU detected - match highest supported CUDA variant
+    const match = output.match(/CUDA(?:\s+UMD)?\s+Version:\s*(\d+)\.(\d+)/i)
+    const major = match ? parseInt(match[1], 10) : 0
+    const minor = match ? parseInt(match[2], 10) : 0
+    if (platform === 'win32') {
+      if (major > 13 || (major === 13 && minor >= 4)) return 'cuda-13.4'
+      if (major === 13 && minor >= 3) return 'cuda-13.3'
+      if (major === 13 && minor >= 1) return 'cuda-13.1'
+      return 'cuda-12.4'
+    }
+    if (platform === 'linux') {
+      if (major > 13 || (major === 13 && minor >= 4)) return 'cuda-13.4'
+      return 'cuda-12.8'
+    }
   } catch {
     // nvidia-smi not available or no NVIDIA GPU
   }
