@@ -62,6 +62,7 @@ export const getLlamaCppInfo = () => {
   // Extract version tag from binaryPath — the tag is the directory name
   // directly under the llama.cpp cache dir, e.g. …/llama.cpp/<tag>/bin/llama-server
   let version: string | null = null
+  let installedVariant: string | null = null
   if (binaryPath) {
     const cacheBase = path.join(getInstallDir(), 'llama.cpp')
     const relative = path.relative(cacheBase, binaryPath)

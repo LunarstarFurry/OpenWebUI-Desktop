@@ -21,8 +21,13 @@
 
 
   onMount(async () => {
-    lsInfo = await window.electronAPI.getLlamaCppInfo()
-    loaded = true
+    try {
+      lsInfo = await window.electronAPI.getLlamaCppInfo()
+    } catch (e) {
+      console.error('Failed to get llama-server info:', e)
+    } finally {
+      loaded = true
+    }
 
     window.electronAPI.onData((data: any) => {
       if (data.type === 'status:llamacpp') {
